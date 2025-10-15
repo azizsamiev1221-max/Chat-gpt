@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import io
+import subprocess
 
 from uuid import uuid4
 from telegram import BotCommandScopeAllGroupChats, Update, constants
@@ -13,7 +14,6 @@ from telegram.error import RetryAfter, TimedOut, BadRequest
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, \
     filters, InlineQueryHandler, CallbackQueryHandler, Application, ContextTypes, CallbackContext
 
-from pydub import AudioSegment
 from PIL import Image
 
 from utils import is_group_chat, get_thread_id, message_text, wrap_with_indicator, split_into_chunks, \
@@ -365,10 +365,21 @@ class ChatGPTTelegramBot:
                 return
 
             try:
-                audio_track = AudioSegment.from_file(filename)
-                audio_track.export(filename_mp3, format="mp3")
-                logging.info(f'New transcribe request received from user {update.message.from_user.name} '
-                             f'(id: {update.message.from_user.id})')
+                # Convert input media to mp3 using ffmpeg
+                subprocess.run([
+                    'ffmpeg', '-y', '-i', filename, filename_mp3
+                ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+                # Probe duration (in seconds) using ffprobe
+                probe = subprocess.run([
+                    'ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+                    '-of', 'default=noprint_wrappers=1:nokey=1', filename_mp3
+                ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                duration_seconds = float(probe.stdout.strip()) if probe.stdout.strip() else 0.0
+
+                logging.info(
+                    f'New transcribe request received from user {update.message.from_user.name} '
+                    f'(id: {update.message.from_user.id})')
 
             except Exception as e:
                 logging.exception(e)
@@ -389,11 +400,12 @@ class ChatGPTTelegramBot:
                 transcript = await self.openai.transcribe(filename_mp3)
 
                 transcription_price = self.config['transcription_price']
-                self.usage[user_id].add_transcription_seconds(audio_track.duration_seconds, transcription_price)
+                # Use probed duration
+                self.usage[user_id].add_transcription_seconds(duration_seconds, transcription_price)
 
                 allowed_user_ids = self.config['allowed_user_ids'].split(',')
                 if str(user_id) not in allowed_user_ids and 'guests' in self.usage:
-                    self.usage["guests"].add_transcription_seconds(audio_track.duration_seconds, transcription_price)
+                    self.usage["guests"].add_transcription_seconds(duration_seconds, transcription_price)
 
                 # check if transcript starts with any of the prefixes
                 response_to_transcription = any(transcript.lower().startswith(prefix.lower()) if prefix else False
