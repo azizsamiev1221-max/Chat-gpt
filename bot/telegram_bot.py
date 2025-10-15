@@ -13,7 +13,6 @@ from telegram.error import RetryAfter, TimedOut, BadRequest
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, \
     filters, InlineQueryHandler, CallbackQueryHandler, Application, ContextTypes, CallbackContext
 
-from pydub import AudioSegment
 from PIL import Image
 
 from utils import is_group_chat, get_thread_id, message_text, wrap_with_indicator, split_into_chunks, \
@@ -42,7 +41,10 @@ class ChatGPTTelegramBot:
             BotCommand(command='help', description=localized_text('help_description', bot_language)),
             BotCommand(command='reset', description=localized_text('reset_description', bot_language)),
             BotCommand(command='stats', description=localized_text('stats_description', bot_language)),
-            BotCommand(command='resend', description=localized_text('resend_description', bot_language))
+            BotCommand(command='resend', description=localized_text('resend_description', bot_language)),
+            # Minimal utility commands
+            BotCommand(command='ping', description='Ping the bot'),
+            BotCommand(command='echo', description='Echo back your text')
         ]
         # If imaging is enabled, add the "image" command to the list
         if self.config.get('enable_image_generation', False):
@@ -77,6 +79,29 @@ class ChatGPTTelegramBot:
                 localized_text('help_text', bot_language)[2]
         )
         await update.message.reply_text(help_text, disable_web_page_preview=True)
+
+    async def ping(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """
+        Replies with a simple pong message. Useful for health checks.
+        """
+        await update.effective_message.reply_text(
+            message_thread_id=get_thread_id(update),
+            reply_to_message_id=get_reply_to_message_id(self.config, update),
+            text='pong'
+        )
+
+    async def echo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """
+        Echoes back the provided text after the command.
+        """
+        text_to_echo = message_text(update.message)
+        if text_to_echo == '':
+            text_to_echo = 'Nothing to echo.'
+        await update.effective_message.reply_text(
+            message_thread_id=get_thread_id(update),
+            reply_to_message_id=get_reply_to_message_id(self.config, update),
+            text=text_to_echo
+        )
 
     async def stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
@@ -336,6 +361,17 @@ class ChatGPTTelegramBot:
         Transcribe audio messages.
         """
         if not self.config['enable_transcription'] or not await self.check_allowed_and_within_budget(update, context):
+            return
+
+        # Lazy import pydub to avoid hard dependency on environments without audioop
+        try:
+            from pydub import AudioSegment  # type: ignore
+        except Exception as e:
+            logging.warning(f'pydub unavailable, skipping transcription: {e}')
+            await update.effective_message.reply_text(
+                message_thread_id=get_thread_id(update),
+                text=f"{localized_text('transcribe_fail', self.config['bot_language'])}: pydub/audio backend not available"
+            )
             return
 
         if is_group_chat(update) and self.config['ignore_group_transcriptions']:
@@ -1057,6 +1093,8 @@ class ChatGPTTelegramBot:
 
         application.add_handler(CommandHandler('reset', self.reset))
         application.add_handler(CommandHandler('help', self.help))
+        application.add_handler(CommandHandler('ping', self.ping))
+        application.add_handler(CommandHandler('echo', self.echo))
         application.add_handler(CommandHandler('image', self.image))
         application.add_handler(CommandHandler('tts', self.tts))
         application.add_handler(CommandHandler('start', self.help))
