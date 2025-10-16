@@ -3,7 +3,25 @@ import datetime
 import logging
 import os
 
-import tiktoken
+# tiktoken is optional; provide a lightweight fallback when unavailable
+try:
+    import tiktoken  # type: ignore
+except Exception:  # pragma: no cover - optional dependency may be missing in some environments
+    tiktoken = None  # type: ignore
+
+class _ApproxEncoding:
+    def encode(self, text: str):
+        # Rough heuristic: ~1 token per 4 characters
+        estimated_tokens = max(1, len(text) // 4)
+        return [0] * estimated_tokens
+
+def _get_encoding_for_model(model: str):
+    if tiktoken is not None:
+        try:
+            return tiktoken.encoding_for_model(model)
+        except KeyError:
+            return tiktoken.get_encoding("o200k_base")
+    return _ApproxEncoding()
 
 import openai
 
@@ -652,10 +670,7 @@ class OpenAIHelper:
         :return: the number of tokens required
         """
         model = self.config['model']
-        try:
-            encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
-            encoding = tiktoken.get_encoding("o200k_base")
+        encoding = _get_encoding_for_model(model)
 
         if model in GPT_ALL_MODELS:
             tokens_per_message = 3
